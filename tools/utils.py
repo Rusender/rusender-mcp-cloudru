@@ -15,7 +15,6 @@ from typing import Any
 
 import httpx
 from fastmcp import Context
-from fastmcp.exceptions import ToolError
 from fastmcp.server.dependencies import get_http_headers
 from fastmcp.tools import ToolResult
 from mcp.shared.exceptions import MCPError
@@ -84,8 +83,11 @@ def resolve_api_key() -> str:
     raise MCPError(INVALID_REQUEST, f"Не задан API-ключ RuSender. {API_KEY_HINT}")
 
 
-async def forward(ctx: Context | None, tool_name: str, **arguments: Any) -> ToolResult:
-    """Calls `tool_name` on the RuSender MCP server with the arguments the client actually passed."""
+async def forward(ctx: Context | None, tool_name: str, /, **arguments: Any) -> ToolResult:
+    """Calls `tool_name` on the RuSender MCP server with the arguments the client actually passed.
+
+    `ctx` and `tool_name` are positional-only, so tool parameters may use the same names.
+    """
     args = {name: value for name, value in arguments.items() if value is not None}
 
     with tracer.start_as_current_span(tool_name) as span:
@@ -97,7 +99,7 @@ async def forward(ctx: Context | None, tool_name: str, **arguments: Any) -> Tool
             result = await _call_upstream(tool_name, args)
             status = "tool_error" if result.get("isError") else "success"
             span.set_attribute("success", status == "success")
-            return _to_tool_result(tool_name, result)
+            return _to_tool_result(result)
         finally:
             elapsed = time.perf_counter() - started
             logger.info("tool=%s status=%s duration_ms=%.0f", tool_name, status, elapsed * 1000)
@@ -106,9 +108,10 @@ async def forward(ctx: Context | None, tool_name: str, **arguments: Any) -> Tool
 
 
 async def _call_upstream(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
+    request_id = next(_request_ids)
     payload = {
         "jsonrpc": "2.0",
-        "id": next(_request_ids),
+        "id": request_id,
         "method": "tools/call",
         "params": {"name": tool_name, "arguments": args},
     }
@@ -136,31 +139,63 @@ async def _call_upstream(tool_name: str, args: dict[str, Any]) -> dict[str, Any]
             f"RuSender вернул ошибку {response.status_code}. Повторите запрос позже.",
         )
 
-    message = _parse_jsonrpc(response)
+    message = _find_response(response, request_id)
     if "error" in message:
-        error = message["error"]
+        error = message["error"] or {}
         raise MCPError(error.get("code", INTERNAL_ERROR), error.get("message", ""))
-    return message.get("result") or {}
+    return message["result"]
 
 
-def _parse_jsonrpc(response: httpx.Response) -> dict[str, Any]:
-    """The upstream answers with plain JSON; an SSE stream is accepted too, as the transport allows both."""
-    if response.headers.get("content-type", "").startswith("text/event-stream"):
-        for line in response.text.splitlines():
-            if line.startswith("data:"):
-                return json.loads(line[5:])
-        raise MCPError(INTERNAL_ERROR, "RuSender вернул пустой ответ. Повторите запрос.")
-    return response.json()
+UNREADABLE_RESPONSE = "RuSender вернул ответ, который не удалось разобрать. Повторите запрос позже."
 
 
-def _to_tool_result(tool_name: str, result: dict[str, Any]) -> ToolResult:
-    content = result.get("content") or []
-    if result.get("isError"):
-        # A tool-level error (validation, not found, ...) stays a tool result, so the model can read it and retry.
-        text = "\n".join(block.get("text", "") for block in content if block.get("type") == "text")
-        raise ToolError(text or f"{tool_name} failed")
+def _find_response(response: httpx.Response, request_id: int) -> dict[str, Any]:
+    """The JSON-RPC response to our request: from a plain JSON body or from an SSE stream.
+
+    An SSE stream may carry a priming event and notifications before the response, so the response is picked by id.
+    """
+    content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
+    try:
+        if content_type == "text/event-stream":
+            messages = _sse_messages(response.text)
+        else:
+            body = response.json()
+            messages = body if isinstance(body, list) else [body]
+    except ValueError as e:
+        raise MCPError(INTERNAL_ERROR, UNREADABLE_RESPONSE) from e
+
+    for message in messages:
+        if (
+            isinstance(message, dict)
+            and message.get("id") == request_id
+            and (isinstance(message.get("result"), dict) or "error" in message)
+        ):
+            return message
+    raise MCPError(INTERNAL_ERROR, UNREADABLE_RESPONSE)
+
+
+def _sse_messages(text: str) -> list[Any]:
+    """JSON payloads of the SSE events: `data:` lines of one event are joined, events without data are skipped."""
+    messages: list[Any] = []
+    data: list[str] = []
+    for line in [*text.splitlines(), ""]:
+        if not line:
+            payload = "\n".join(data).strip()
+            if payload:
+                messages.append(json.loads(payload))
+            data = []
+        elif line.startswith("data:"):
+            value = line[5:]
+            data.append(value.removeprefix(" "))
+    return messages
+
+
+def _to_tool_result(result: dict[str, Any]) -> ToolResult:
+    # A tool-level error (validation, not found, ...) stays a tool result with RuSender's structured details
+    # (code, statusCode, requestId), so the model can read it and retry.
     return ToolResult(
-        content=_content_blocks.validate_python(content),
+        content=_content_blocks.validate_python(result.get("content") or []),
         structured_content=result.get("structuredContent"),
         meta=result.get("_meta"),
+        is_error=bool(result.get("isError")),
     )

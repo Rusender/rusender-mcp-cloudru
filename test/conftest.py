@@ -24,24 +24,35 @@ async def client():
 
 
 class FakeUpstream:
-    """Stands in for mcp.rusender.ru: records requests and answers with a prepared response."""
+    """Stands in for mcp.rusender.ru: records requests and answers each one with the prepared response."""
 
     def __init__(self):
         self.requests: list[httpx.Request] = []
-        self.response = httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"content": []}})
+        self.reply()
 
     def handler(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
-        return self.response
+        return self._respond(json.loads(request.content)["id"])
 
     @property
     def last_call(self) -> dict:
         return json.loads(self.requests[-1].content)["params"]
 
     def reply(self, result: dict | None = None, *, status: int = 200, error: dict | None = None):
-        body = {"jsonrpc": "2.0", "id": 1}
-        body.update({"error": error} if error else {"result": result or {"content": []}})
-        self.response = httpx.Response(status, json=body)
+        """A JSON-RPC response to the request, with its id."""
+
+        def respond(request_id: int) -> httpx.Response:
+            body = {"jsonrpc": "2.0", "id": request_id}
+            body.update({"error": error} if error else {"result": result or {"content": []}})
+            return httpx.Response(status, json=body)
+
+        self._respond = respond
+
+    def reply_raw(self, body: str, content_type: str, status: int = 200):
+        """A raw body; `{id}` in it is replaced with the request id."""
+        self._respond = lambda request_id: httpx.Response(
+            status, text=body.replace("{id}", str(request_id)), headers={"content-type": content_type}
+        )
 
 
 @pytest.fixture

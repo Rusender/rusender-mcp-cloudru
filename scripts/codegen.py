@@ -81,17 +81,44 @@ def aggregate_of(tool: dict[str, Any]) -> str:
         if s and not s.startswith((":", "{")) and s not in ("api", "public") and not re.fullmatch(r"v\d+", s)
     ]
     if segments:
-        return re.sub(r"[^a-z0-9]+", "_", segments[0].lower()).strip("_")
-    # No route in _meta: fall back to the name, `public_<aggregate>_<action>`.
-    parts = tool["name"].split("_")
-    return parts[1] if len(parts) > 2 and parts[0] == "public" else parts[0]
+        name = segments[0]
+    else:
+        # No route in _meta: fall back to the name, `public_<aggregate>_<action>`.
+        parts = tool["name"].split("_")
+        name = parts[1] if len(parts) > 2 and parts[0] == "public" else parts[0]
+    return module_name(name)
+
+
+def module_name(name: str) -> str:
+    """A module name for the aggregate that is a valid identifier and never replaces a hand-written module."""
+    candidate = re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "misc"
+    if candidate[0].isdigit():
+        candidate = f"api_{candidate}"
+    if keyword.iskeyword(candidate) or f"{candidate}.py" in HAND_WRITTEN:
+        candidate = f"{candidate}_api"
+    return candidate
+
+
+# Names the generated modules use themselves; a parameter with such a name gets a trailing underscore and an alias.
+RESERVED_NAMES = {
+    "ctx",
+    "mcp",
+    "forward",
+    "ToolResult",
+    "Context",
+    "Annotated",
+    "Any",
+    "Literal",
+    "Field",
+    "WithJsonSchema",
+}
 
 
 def py_name(name: str) -> str:
     candidate = re.sub(r"\W", "_", name)
     if not candidate or candidate[0].isdigit():
         candidate = f"_{candidate}"
-    if keyword.iskeyword(candidate) or candidate in {"ctx", "mcp"}:
+    if keyword.iskeyword(candidate) or candidate in RESERVED_NAMES:
         candidate = f"{candidate}_"
     return candidate
 
@@ -102,13 +129,19 @@ class Param:
         self.ident = py_name(name)
         self.schema = schema
         self.required = required
+        self.imports: set[str] = set()  # names the rendered annotation needs from typing / pydantic
 
     def render(self) -> str:
         type_expr, field_args, exact_schema = self._typing()
-        parts = [type_expr, f"Field({', '.join(field_args)})"] if field_args else [type_expr]
+        metadata = [f"Field({', '.join(field_args)})"] if field_args else []
         if exact_schema is not None:
-            parts.append(f"WithJsonSchema({exact_schema!r})")
-        line = f"{self.ident}: Annotated[{', '.join(parts)}]"
+            metadata.append(f"WithJsonSchema({exact_schema!r})")
+        annotation = f"Annotated[{', '.join([type_expr, *metadata])}]" if metadata else type_expr
+        self.imports = {name for name in ("Any", "Literal") if re.search(rf"\b{name}\b", type_expr)}
+        self.imports |= {"Annotated"} if metadata else set()
+        self.imports |= {"Field"} if field_args else set()
+        self.imports |= {"WithJsonSchema"} if exact_schema is not None else set()
+        line = f"{self.ident}: {annotation}"
         return line if self.required else f"{line} = None"
 
     def _typing(self) -> tuple[str, list[str], dict[str, Any] | None]:
@@ -166,11 +199,20 @@ class Param:
 
 
 def render_tool(tool: dict[str, Any], aggregate: str) -> str:
+    return _render_tool(tool, aggregate)[0]
+
+
+def _render_tool(tool: dict[str, Any], aggregate: str) -> tuple[str, set[str]]:
+    """The tool's code and the typing / pydantic names it needs."""
     input_schema = tool.get("inputSchema") or {}
     required = set(input_schema.get("required") or [])
     properties = input_schema.get("properties") or {}
     params = [Param(name, schema, name in required) for name, schema in properties.items()]
     params.sort(key=lambda p: not p.required)  # stable: keeps the upstream order inside each group
+    idents = [p.ident for p in params]
+    if len(set(idents)) != len(idents):
+        clashing = sorted({p.name for p in params if idents.count(p.ident) > 1})
+        raise ValueError(f"{tool['name']}: parameters {clashing} map to the same Python name")
 
     decorator = [f"name={tool['name']!r}"]
     annotations = dict(tool.get("annotations") or {})
@@ -192,23 +234,28 @@ def render_tool(tool: dict[str, Any], aggregate: str) -> str:
         for p in params
     ]
 
-    return (
+    code = (
         f"@mcp.tool({', '.join(decorator)})\n"
         f"async def {py_name(tool['name'])}({', '.join(signature)}) -> ToolResult:\n"
         f"    return await forward(ctx, {', '.join(call_args)})\n"
     )
+    return code, set().union(*(p.imports for p in params))
 
 
 def render_module(aggregate: str, tools: list[dict[str, Any]]) -> str:
-    body = "\n\n".join(render_tool(tool, aggregate) for tool in tools)
-    typing_names = ["Annotated"] + [name for name in ("Any", "Literal") if re.search(rf"\b{name}\b", body)]
-    pydantic_names = [name for name in ("Field", "WithJsonSchema") if re.search(rf"\b{name}\(", body)]
+    rendered = [_render_tool(tool, aggregate) for tool in tools]
+    body = "\n\n".join(code for code, _ in rendered)
+    needed = set().union(*(imports for _, imports in rendered))
+    typing_names = [name for name in ("Annotated", "Any", "Literal") if name in needed]
+    pydantic_names = [name for name in ("Field", "WithJsonSchema") if name in needed]
+    typing_import = f"from typing import {', '.join(typing_names)}\n\n" if typing_names else ""
+    pydantic_import = f"from pydantic import {', '.join(pydantic_names)}\n" if pydantic_names else ""
     return (
         f"{HEADER}"
         f'"""RuSender tools: {aggregate.replace("_", " ")}."""\n\n'
-        f"from typing import {', '.join(typing_names)}\n\n"
+        f"{typing_import}"
         "from fastmcp import Context\n"
-        f"from pydantic import {', '.join(pydantic_names)}\n\n"
+        f"{pydantic_import}\n"
         "from mcp_instance import mcp\n"
         "from tools.utils import ToolResult, forward\n\n\n"
         f"{body}"
