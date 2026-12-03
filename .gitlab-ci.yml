@@ -1,4 +1,5 @@
 stages:
+  - init  # ai-security-review from the workflow component
   - test
   - build
 
