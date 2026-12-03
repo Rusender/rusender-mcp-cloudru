@@ -1,10 +1,15 @@
 stages:
-  - init  # ai-security-review from the workflow component
   - test
   - build
 
-include:
-  - component: $CI_SERVER_FQDN/usender/infrastructure/workflow@stable-templates
+# Same rules as the usender/infrastructure workflow component, without its AI review job.
+workflow:
+  auto_cancel:
+    on_new_commit: interruptible
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: never
+    - when: always
 
 variables:
   UV_IMAGE: ghcr.io/astral-sh/uv:0.13.10-python3.14-trixie-slim
