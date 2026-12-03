@@ -19,6 +19,6 @@ secretEnvs:
     isRequired: true
     description: "API-ключ RuSender (создаётся в личном кабинете RuSender)"
 image_uri: ${IMAGE_URI}
-license_url: "https://rusender.ru"
+license_url: "https://www.apache.org/licenses/LICENSE-2.0"
 tags: ["email", "рассылки", "маркетинг", "rusender"]
 category: "Marketing"

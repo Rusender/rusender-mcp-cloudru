@@ -115,3 +115,8 @@ uv run ruff check . && uv run ruff format --check .
 - `upstream-sync` — по ежедневному расписанию (CI/CD → Schedules) с переменной `RUSENDER_API_KEY` (ключ со
   всеми правами): падает, если инструменты на mcp.rusender.ru разошлись с `mcp_tools.json`. Тогда —
   `scripts/codegen.py`, MR, запись в CHANGELOG.
+
+## Лицензия
+
+[Apache License 2.0](LICENSE). Лицензия распространяется на код сервера; название и товарный знак RuSender ею не передаются,
+а использование сервиса RuSender регулируется его собственными условиями.

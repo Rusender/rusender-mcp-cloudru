@@ -2,6 +2,8 @@
 name = "rusender-mcp"
 version = "0.1.0"
 requires-python = ">=3.14"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 dependencies = [
     "fastmcp>=4",
     "httpx>=0.29.0",
