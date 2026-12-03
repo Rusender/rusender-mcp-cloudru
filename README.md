@@ -1,7 +1,5 @@
 # RuSender MCP
 
-<!-- Card texts (the "Для каталога" section) are shown to Cloud.ru users and need approval of the RuSender text owner. -->
-
 ## Для каталога
 
 **RuSender** — сервис email-рассылок. MCP-сервер даёт AI-агенту доступ к аккаунту RuSender:

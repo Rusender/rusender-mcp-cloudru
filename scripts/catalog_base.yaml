@@ -1,5 +1,4 @@
 # Hand-written part of mcp-server-catalog.yaml. `tools` and `versions` are filled in by scripts/codegen.py.
-# The texts below are shown to Cloud.ru users and need approval of the RuSender text owner.
 id: "rusender"
 name: "RuSender"
 description: |
