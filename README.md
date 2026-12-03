@@ -100,3 +100,18 @@ uv run ruff check . && uv run ruff format --check .
 
 `test/test_integration.py` сверяет сгенерированные инструменты с живым сервером RuSender и запускается,
 только если задан `RUSENDER_API_KEY`.
+
+## Репозиторий и релизы
+
+- Основной репозиторий — `usender/mcp-cloudru` на gitlab.ukit.space, изменения через MR в `main`.
+- GitHub-репозиторий для Cloud.ru — push-зеркало: GitLab сам отправляет туда `main` и теги
+  (Settings → Repository → Mirroring repositories, «Mirror only protected branches»). Правки прямо в GitHub
+  затираются зеркалом: изменения от Cloud.ru принимаются issue или патчем в GitLab.
+- Релиз — тег `vX.Y.Z` на `main` и запись в `CHANGELOG.md`; о значимых обновлениях сообщаем Cloud.ru.
+
+## CI
+
+- `lint`, `test`, `docker-build` (сборка образа без публикации) — на каждый push.
+- `upstream-sync` — по ежедневному расписанию (CI/CD → Schedules) с переменной `RUSENDER_API_KEY` (ключ со
+  всеми правами): падает, если инструменты на mcp.rusender.ru разошлись с `mcp_tools.json`. Тогда —
+  `scripts/codegen.py`, MR, запись в CHANGELOG.

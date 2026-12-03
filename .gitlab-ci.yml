@@ -1,0 +1,65 @@
+stages:
+  - test
+  - build
+
+include:
+  - component: $CI_SERVER_FQDN/usender/infrastructure/workflow@stable-templates
+
+variables:
+  UV_IMAGE: ghcr.io/astral-sh/uv:0.13.10-python3.14-trixie-slim
+  UV_CACHE_DIR: .uv-cache
+  UV_LINK_MODE: copy
+
+.uv:
+  image: $UV_IMAGE
+  tags: [docker]
+  interruptible: true
+  cache:
+    key:
+      files: [uv.lock]
+    paths: [.uv-cache]
+  before_script:
+    - uv sync --frozen
+
+.on-push:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: never
+    - when: on_success
+
+lint:
+  extends: [.uv, .on-push]
+  stage: test
+  script:
+    - uv run ruff check .
+    - uv run ruff format --check .
+
+test:
+  extends: [.uv, .on-push]
+  stage: test
+  script:
+    # The live comparison runs in upstream-sync; here it is skipped even if the variable is visible.
+    - RUSENDER_API_KEY= uv run pytest --ignore=test/test_integration.py
+
+docker-build:
+  extends: .on-push
+  stage: build
+  image:
+    name: gitlab.ukit.space:4567/usender/infrastructure/kaniko-executor:v1.20.1-debug
+    entrypoint: ['']
+  tags: [docker]
+  interruptible: true
+  # Cloud.ru builds and hosts the image itself; here we only check that it builds.
+  script:
+    - /kaniko/executor --context $CI_PROJECT_DIR --dockerfile $CI_PROJECT_DIR/Dockerfile --no-push
+
+# Daily schedule (CI/CD -> Schedules) with RUSENDER_API_KEY: a RuSender key with every scope.
+# Fails when the tools on mcp.rusender.ru differ from mcp_tools.json: run scripts/codegen.py then.
+upstream-sync:
+  extends: .uv
+  stage: test
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  script:
+    - test -n "$RUSENDER_API_KEY" || { echo "RUSENDER_API_KEY is not set"; exit 1; }
+    - uv run pytest test/test_integration.py
