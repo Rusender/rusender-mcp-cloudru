@@ -1,0 +1,6 @@
+[
+  {"name": "API_KEY", "secret": true, "required": true, "description": "API-ключ RuSender (создаётся в личном кабинете RuSender)"},
+  {"name": "RUSENDER_MCP_URL", "secret": false, "required": false, "default": "https://mcp.rusender.ru/mcp", "description": "Адрес MCP-сервера RuSender"},
+  {"name": "TIMEOUT", "secret": false, "required": false, "default": "60", "description": "Таймаут запроса к RuSender, секунд"},
+  {"name": "LOG_LEVEL", "secret": false, "required": false, "default": "INFO", "description": "Уровень логирования"}
+]
